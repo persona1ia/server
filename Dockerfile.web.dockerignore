@@ -1,0 +1,11 @@
+**/.git
+**/node_modules
+**/dist
+**/.qa
+**/coverage
+**/data
+**/server-data
+**/.env
+**/.env.*
+**/*.log
+**/.vscode

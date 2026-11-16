@@ -5,9 +5,9 @@ import type { FastifyReply } from 'fastify'
 
 import { AppError } from '../errors/index.js'
 import type { ServerOptions } from './types.js'
+import { listOrders } from '../orders/index.js'
 import { openDatabase } from '../storage/index.js'
 import type { AuthSession } from '../auth/index.js'
-import { listOrders, simulateCheckout } from '../orders/index.js'
 import {
   createBackup,
   restoreBackup,
@@ -168,18 +168,13 @@ export function createHttpServer(options: ServerOptions = {}) {
     reply.clearCookie(SESSION_COOKIE, cookieOptions)
     return reply.status(204).send()
   })
-  app.post(
-    '/api/checkout',
-    { onRequest: rateLimit(30, 2000) },
-    async (request, reply) => {
-      const order = simulateCheckout(
-        db,
-        request.body,
-        request.headers['idempotency-key'],
-      )
-      return reply.status(201).send({ order, simulation: true })
-    },
-  )
+  app.post('/api/checkout', async () => {
+    throw new AppError(
+      503,
+      'CHECKOUT_UNAVAILABLE',
+      'Онлайн-оплата пока недоступна. Свяжитесь с экспертом для записи на курс.',
+    )
+  })
 
   app.register(
     async admin => {

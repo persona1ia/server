@@ -7,7 +7,8 @@ info:
     identifier: MIT
   description: |
     HTTP API лендинга и панели единственного владельца. Данные, изображения,
-    версии контента и тестовые заказы хранятся в SQLite.
+    версии контента и прежние тестовые заказы хранятся в SQLite.
+    Оплата и CRM не подключены; для записи посетитель связывается с экспертом.
 
     ### Адрес и авторизация
 
@@ -74,7 +75,7 @@ tags:
   - name: Media
     description: Загрузка, чтение и удаление изображений
   - name: Orders
-    description: Тестовая покупка без списания денег
+    description: Архив тестовых заказов; оформление и оплата отключены
 paths:
   /:
     get:
@@ -717,88 +718,42 @@ paths:
           $ref: '#/components/responses/UnexpectedError'
   /api/checkout:
     post:
-      operationId: simulateCheckout
+      operationId: checkoutUnavailable
       tags: [Orders]
-      summary: Создать тестовый оплаченный заказ
+      summary: Сообщить, что оформление через сайт недоступно
       description: |
-        Реальные деньги не списываются; данные покупателя и карты не принимаются.
-        Доступны только существующие видимые курсы. Название, цена и валюта
-        копируются из опубликованного курса и после создания не меняются.
-        Повтор с тем же Idempotency-Key и courseId возвращает прежний заказ
-        со статусом 201, даже если курс после этого скрыли или изменили.
-        Тот же ключ с другим курсом возвращает 409. Лимит общий для процесса:
-        30 запросов сразу, восстановление одного запроса каждые 2 секунды.
-      parameters:
-        - name: Idempotency-Key
-          in: header
-          required: true
-          description: Уникальный UUID операции; сохраняйте его при повторе запроса
-          schema:
-            type: string
-            format: uuid
-          example: 6cad073c-9385-4ab4-bcc1-81d790633f6f
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [courseId]
-              properties:
-                courseId:
-                  type: string
-                  minLength: 1
-                  maxLength: 100
-            example:
-              courseId: intro
+        Оплата не подключена. Маршрут сохранён для старых клиентов и возвращает
+        503 CHECKOUT_UNAVAILABLE. Он не создаёт заказов и не списывает деньги.
+        Для записи на курс используйте опубликованные контакты эксперта.
       responses:
-        '201':
-          description: Созданный или ранее созданный тестовый заказ
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: false
-                required: [order, simulation]
-                properties:
-                  order:
-                    $ref: '#/components/schemas/Order'
-                  simulation:
-                    type: boolean
-                    const: true
         '400':
           $ref: '#/components/responses/BadRequest'
         '403':
           $ref: '#/components/responses/CrossOriginRequest'
-        '404':
-          description: Курс отсутствует или скрыт (COURSE_NOT_FOUND)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Ключ уже использован для другого курса (IDEMPOTENCY_CONFLICT)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
         '413':
           $ref: '#/components/responses/TooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
-        '429':
-          $ref: '#/components/responses/RateLimited'
+        '503':
+          description: Оформление через сайт отключено (CHECKOUT_UNAVAILABLE)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: CHECKOUT_UNAVAILABLE
+                message: Онлайн-оплата пока недоступна. Свяжитесь с экспертом для записи на курс.
         default:
           $ref: '#/components/responses/UnexpectedError'
   /api/admin/orders:
     get:
       operationId: listOrders
       tags: [Orders]
-      summary: Получить список тестовых заказов
+      summary: Получить архив тестовых заказов
       security:
         - sessionCookie: []
       description: |
+        Возвращает прежние тестовые заказы, новые через API не создаются.
         Заказы идут в обратном порядке создания. Дополнительные query-поля
         отклоняются; общего счётчика нет. Пустой массив означает конец списка.
       parameters:

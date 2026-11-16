@@ -7,6 +7,7 @@ import { resetPassword } from '../src/auth/index.js'
 import type { MediaItem } from '../src/media/index.js'
 import { openDatabase } from '../src/storage/index.js'
 import { createHttpServer } from '../src/http/index.js'
+import { simulateCheckout } from '../src/orders/index.js'
 import type { SiteContent, SavedContent } from '../src/content/index.js'
 
 const png = Buffer.from(
@@ -513,10 +514,9 @@ test('downloaded backups restore content and image bytes into a fresh server', a
   assert.equal(stale.statusCode, 409)
 })
 
-test('checkout is an idempotent simulation using server prices and rejecting payment data', async t => {
-  const { app, password } = await fixture(t)
+test('public checkout is unavailable and cannot create orders', async t => {
+  const { db, app, password } = await fixture(t)
   const adminHeaders = { cookie: await signIn(app, password) }
-  const content = exampleContent()
   const initial = (
     await app.inject({ headers: adminHeaders, url: '/api/admin/content' })
   ).json<SavedContent>()
@@ -524,93 +524,59 @@ test('checkout is an idempotent simulation using server prices and rejecting pay
     method: 'PUT',
     headers: adminHeaders,
     url: '/api/admin/content',
-    payload: { content, baseRevision: initial.revision },
+    payload: { content: exampleContent(), baseRevision: initial.revision },
   })
   assert.equal(saved.statusCode, 200, saved.body)
-  for (const headers of [{}, { 'idempotency-key': 'not-a-uuid' }]) {
-    const invalid = await app.inject({
-      headers,
-      method: 'POST',
-      url: '/api/checkout',
-      payload: { courseId: 'alpha' },
-    })
-    assert.equal(invalid.statusCode, 400)
-  }
-  for (const field of [
-    { cardNumber: '4242424242424242' },
-    { priceMinor: 1 },
-    { idempotencyKey: randomUUID() },
-  ]) {
-    const invalid = await app.inject({
-      method: 'POST',
-      url: '/api/checkout',
-      payload: { courseId: 'alpha', ...field },
-      headers: { 'idempotency-key': randomUUID() },
-    })
-    assert.equal(invalid.statusCode, 400)
-  }
 
-  const key = randomUUID()
-  const first = await app.inject({
-    method: 'POST',
-    url: '/api/checkout',
-    payload: { courseId: 'alpha' },
-    headers: { 'idempotency-key': key },
-  })
-  assert.equal(first.statusCode, 201, first.body)
-  assert.equal(first.json().simulation, true)
-  assert.equal(first.json().order.status, 'simulated_paid')
-  assert.equal(first.json().order.priceMinor, 99000)
-
-  const course = content.courses[0]
-  assert.ok(course)
-  course.priceMinor = 123400
-  const updated = await app.inject({
-    method: 'PUT',
-    headers: adminHeaders,
-    url: '/api/admin/content',
-    payload: { content, baseRevision: saved.json().revision },
-  })
-  assert.equal(updated.statusCode, 200)
-  const repeated = await app.inject({
-    method: 'POST',
-    url: '/api/checkout',
-    payload: { courseId: 'alpha' },
-    headers: { 'idempotency-key': key },
-  })
-  assert.equal(repeated.statusCode, 201)
-  assert.deepEqual(repeated.json(), first.json())
-  const fresh = await app.inject({
-    method: 'POST',
-    url: '/api/checkout',
-    payload: { courseId: 'alpha' },
-    headers: { 'idempotency-key': randomUUID() },
-  })
-  assert.equal(fresh.statusCode, 201)
-  assert.equal(fresh.json().order.priceMinor, 123400)
-  const conflict = await app.inject({
-    method: 'POST',
-    url: '/api/checkout',
-    payload: { courseId: 'beta' },
-    headers: { 'idempotency-key': key },
-  })
-  assert.equal(conflict.statusCode, 409)
-  for (const courseId of ['hidden', 'missing']) {
+  for (const courseId of ['alpha', 'hidden', 'missing']) {
     const response = await app.inject({
       method: 'POST',
       url: '/api/checkout',
       payload: { courseId },
       headers: { 'idempotency-key': randomUUID() },
     })
-    assert.equal(response.statusCode, 404)
+    assert.equal(response.statusCode, 503, response.body)
+    assert.equal(response.json().error, 'CHECKOUT_UNAVAILABLE')
+    assert.equal(response.json().order, undefined)
   }
-  assert.equal((await app.inject('/api/admin/orders')).statusCode, 401)
-  const orders = await app.inject({
-    headers: adminHeaders,
-    url: '/api/admin/orders',
+  const withoutBody = await app.inject({ method: 'POST', url: '/api/checkout' })
+  assert.equal(withoutBody.statusCode, 503)
+  assert.equal(
+    db.prepare('SELECT count(*) AS count FROM orders').get()?.count,
+    0,
+  )
+})
+
+test('existing test orders remain available only to the administrator', async t => {
+  const { db, app, password } = await fixture(t)
+  const headers = { cookie: await signIn(app, password) }
+  const initial = (
+    await app.inject({ headers, url: '/api/admin/content' })
+  ).json<SavedContent>()
+  const saved = await app.inject({
+    headers,
+    method: 'PUT',
+    url: '/api/admin/content',
+    payload: { content: exampleContent(), baseRevision: initial.revision },
   })
+  assert.equal(saved.statusCode, 200, saved.body)
+  // Represents data created before public checkout was disabled.
+  const order = simulateCheckout(db, { courseId: 'alpha' }, randomUUID())
+
+  assert.equal((await app.inject('/api/admin/orders')).statusCode, 401)
+  const orders = await app.inject({ headers, url: '/api/admin/orders' })
   assert.equal(orders.statusCode, 200)
-  assert.equal(orders.json().orders.length, 2)
+  assert.deepEqual(orders.json().orders, [order])
+
+  const checkout = await app.inject({
+    headers,
+    method: 'POST',
+    url: '/api/checkout',
+    payload: { courseId: 'alpha' },
+  })
+  assert.equal(checkout.statusCode, 503)
+  const unchanged = await app.inject({ headers, url: '/api/admin/orders' })
+  assert.deepEqual(unchanged.json().orders, [order])
 })
 
 test('changing the password rotates the cookie and invalidates all old browser sessions', async t => {
